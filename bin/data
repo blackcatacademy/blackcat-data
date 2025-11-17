@@ -1,0 +1,120 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/../src/autoload.php';
+
+use BlackCat\Data\Config\DataConfig;
+use BlackCat\Data\Integration\OrchestratorTemplate;
+use BlackCat\Data\Pipeline\PipelineRunner;
+use BlackCat\Data\Telemetry\MetricsCollector;
+
+$configPath = $argv[1] ?? getenv('BLACKCAT_DATA_CONFIG') ?? __DIR__ . '/../config/example.data.php';
+$command = $argv[2] ?? 'pipeline:list';
+$args = array_slice($argv, 3);
+
+$config = DataConfig::fromFile($configPath);
+$metricsCollector = new MetricsCollector($config->telemetryFile());
+$runner = new PipelineRunner($metricsCollector);
+
+try {
+    match ($command) {
+        'pipeline:list' => cmd_pipeline_list($config),
+        'pipeline:show' => cmd_pipeline_show($config, $args[0] ?? null),
+        'pipeline:run' => cmd_pipeline_run($config, $runner, $args[0] ?? null),
+        'feature:list' => cmd_feature_list($config),
+        'governance:list' => cmd_governance_list($config),
+        'orchestrator:manifest' => cmd_orchestrator_manifest($config, $args[0] ?? null),
+        'metrics' => cmd_metrics($runner),
+        default => usage("Unknown command {$command}"),
+    };
+} catch (Throwable $e) {
+    fwrite(STDERR, "[data] {$e->getMessage()}\n");
+    exit(1);
+}
+
+function usage(string $message = ''): never
+{
+    if ($message !== '') {
+        fwrite(STDERR, $message . PHP_EOL);
+    }
+
+    fwrite(STDERR, <<<TXT
+Usage: data <config> <command> [args]
+Commands:
+  pipeline:list
+  pipeline:show <id>
+  pipeline:run <id>
+  feature:list
+  governance:list
+  orchestrator:manifest <id>
+  metrics
+TXT);
+
+    exit(1);
+}
+
+function cmd_pipeline_list(DataConfig $config): void
+{
+    foreach ($config->pipelines()->all() as $pipeline) {
+        printf("- %s\t%s\t%s\n", $pipeline->id(), $pipeline->name(), $pipeline->schedule());
+    }
+}
+
+function cmd_pipeline_show(DataConfig $config, ?string $id): void
+{
+    if ($id === null) {
+        usage('pipeline:show <id>');
+    }
+
+    $pipeline = $config->pipelines()->get($id);
+    echo json_encode([
+        'id' => $pipeline->id(),
+        'name' => $pipeline->name(),
+        'schedule' => $pipeline->schedule(),
+        'source' => $pipeline->source(),
+        'sink' => $pipeline->sink(),
+        'transforms' => $pipeline->transforms(),
+    ], JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function cmd_pipeline_run(DataConfig $config, PipelineRunner $runner, ?string $id): void
+{
+    if ($id === null) {
+        usage('pipeline:run <id>');
+    }
+
+    $pipeline = $config->pipelines()->get($id);
+    $result = $runner->run($pipeline);
+    echo json_encode($result, JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function cmd_feature_list(DataConfig $config): void
+{
+    foreach ($config->featureStore()->all() as $set) {
+        printf("- %s\t%s\n", $set->name(), implode(',', $set->tags()));
+    }
+}
+
+function cmd_governance_list(DataConfig $config): void
+{
+    foreach ($config->governance()->all() as $rule) {
+        printf("- %s\t%s\t%s\n", $rule->id(), $rule->type(), $rule->description());
+    }
+}
+
+function cmd_orchestrator_manifest(DataConfig $config, ?string $id): void
+{
+    if ($id === null) {
+        usage('orchestrator:manifest <id>');
+    }
+
+    $pipeline = $config->pipelines()->get($id);
+    echo json_encode(OrchestratorTemplate::toWorkflow($pipeline), JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function cmd_metrics(PipelineRunner $runner): void
+{
+    echo json_encode($runner->metrics()->export(), JSON_PRETTY_PRINT) . PHP_EOL;
+}
